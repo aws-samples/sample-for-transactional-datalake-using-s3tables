@@ -213,9 +213,10 @@ class LakeFormationStack(Stack):
             # permissionsWithGrantOption = ['DESCRIBE']
         )
         lf_permissions_resource_link.node.add_dependency(resource_link)
+        lf_permissions_resource_link.node.add_dependency(firehose_role)
 
         # Register the Firehose role as a Lake Formation admin
-        lakeformation.CfnDataLakeSettings(
+        data_lake_admin = lakeformation.CfnDataLakeSettings(
             self,
             "DataLakeAdmin",
             admins=[
@@ -224,6 +225,7 @@ class LakeFormationStack(Stack):
                 )
             ],
         )
+        data_lake_admin.node.add_dependency(firehose_role)
 
         # Grant to Catalog / tablebucket / namespace / table
         lf_permissions_table = lakeformation.CfnPermissions(
@@ -241,6 +243,8 @@ class LakeFormationStack(Stack):
             ),
             permissions=["ALL"],
         )
+        lf_permissions_table.node.add_dependency(data_lake_admin)
+        lf_permissions_table.node.add_dependency(firehose_role)
 
         CfnOutput(
             self,

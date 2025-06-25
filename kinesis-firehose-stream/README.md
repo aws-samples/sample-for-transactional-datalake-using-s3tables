@@ -31,11 +31,11 @@ git clone https://github.com/aws-samples/sample-for-transactional-datalake-using
 ```
 cd sample-for-transactional-datalake-using-s3tables/kinesis-firehose-stream
 
+sudo npm install -g aws-cdk
+
 python3 -m venv .venv
 
 source .venv/bin/activate
-
-sudo npm install -g aws-cdk
 
 pip install -r requirements.txt
 
@@ -50,8 +50,17 @@ mkdir boto3-layer
 pip install -r requirements-layers.txt -t boto3-layer/python
 
 ```
+### Step 3: Enabling S3 Tables integration with AWS analytics service
+When you integrate the S3 tables catalog with the AWS Glue Data Catalog and Lake Formation, the AWS Glue service creates a single federated catalog called s3tablescatalog in your account's default Data Catalog specific to your AWS Region. You can use the following script that handles 3 tasks : 
+- Creates the necessary IAM role with permissions policy and trust policy
+- Registers the S3 Tables catalog as Lake Formation Data Location.
+- Creates the federated catalog named : s3tablescatalog
 
-### Step 3: Deploy the upstream pipeline resources
+```
+./scripts/enable-s3-tables-integration.sh
+```
+
+### Step 4: Deploy the upstream pipeline resources
 
 At this point, you can now synthesize the CloudFormation template for this code.
 
@@ -94,7 +103,7 @@ This will create:
   - If `kinesis`: Creates a Kinesis Data Stream and configures DynamoDB to stream changes to it
   - If `dynamodb`: Enables DynamoDB Streams on the table
 
-### Step 4: Deploy Lakeformation permissions 
+### Step 5: Deploy Lakeformation permissions 
 
 Now, we need to Grant permissions to the S3 Table using LakeFormation (LF) and the role. This will give LF enough permission to access the S3 Tables namespace and tables
 
@@ -102,7 +111,7 @@ Now, we need to Grant permissions to the S3 Table using LakeFormation (LF) and t
 cdk deploy LakeFormationStack
 ```
 
-### Step 5: Connect Firehose to S3 Table
+### Step 6: Connect Firehose to S3 Table
 Create Firehose stream and push the data to S3 Table which are created in the earlier section
 
 ```
@@ -115,7 +124,7 @@ This will create:
   - If `kinesis`: Creates a Lambda function for transforming Kinesis data and configures Firehose to use Kinesis as source with this Lambda for data processing
   - If `dynamodb`: Creates a Lambda function to process DynamoDB Stream events and forward them to Firehose using Direct PUT
 
-### Step 6: Testing the data flow from DynamoDB to s3tables
+### Step 7: Testing the data flow from DynamoDB to s3tables
 
 Let us insert some items into the DynamoDB Table using the following script. 
 
@@ -124,7 +133,7 @@ python3 scripts/create_sample_data.py
 
 ```
 
-### Step 7 : Grant LakeFormation permissions 
+### Step 8 : Grant LakeFormation permissions 
 
 Grant lakeformation permissions to the principal (user or role) that needs to query the table.
 
@@ -136,7 +145,7 @@ aws lakeformation grant-permissions
 ```
 
 
-### Step 8: Verify the streamed data
+### Step 9: Verify the streamed data
 Using Athena Console or CLI you can query the streamed data from S3 Tables (transactions). Replace the 'work-group' value with the name in your setup. Also, ensure that workgroup has already setup an output location (S3 bucket). Alternatively you can also provide the output location as part of the below query at the end like --result-configuration "OutputLocation=s3://your-bucket/query-results/". Please make sure the user has the permission to write to the S3 bucket.
 
 ```
@@ -205,7 +214,7 @@ ORDER BY hour, total_amount DESC;
 ```
 Now you can run your analytics queries against your S3 Tables as your transactional lake. 
 
-### Step 9: Clean up
+### Step 10: Clean up
 Delete the resources to avoid unexpected costs. Empty the S3 bucket used for storing logs from Kinesis Data Firehose before destroying the stack .
 
 ```
