@@ -4,7 +4,10 @@ from aws_cdk import (
     Stack,
     aws_kinesisfirehose as firehose,
     aws_lambda as lambda_,
+    aws_lambda_event_sources as lambda_events,
+    aws_lambda_destinations as lambda_destinations,
     aws_iam as iam,
+    aws_sqs as sqs,
     custom_resources as cr,
     CfnOutput,
 )
@@ -212,6 +215,22 @@ class FirehoseStack(Stack):
                 ],
             )
 
+            sqs_policy = iam.ManagedPolicy(
+                self,
+                "SQSWritePolicy",
+                statements=[
+                    iam.PolicyStatement(
+                        effect=iam.Effect.ALLOW,
+                        actions=[
+                            "sqs:SendMessage",
+                            "sqs:GetQueueUrl",
+                            "sqs:GetQueueAttributes",
+                        ],
+                        resources=["*"],
+                    )
+                ],
+            )
+
             cloudwatch_write_policy = iam.ManagedPolicy(
                 self,
                 "CloudWatchWritePolicy",
@@ -230,8 +249,17 @@ class FirehoseStack(Stack):
 
             lambda_role.add_managed_policy(dynamo_stream_policy)
             lambda_role.add_managed_policy(firehose_write_policy)
+            lambda_role.add_managed_policy(sqs_policy)
             lambda_role.add_managed_policy(cloudwatch_write_policy)
 
+            # Create Dead Letter Queue for Lambda failures
+            dlq = sqs.Queue(
+                self,
+                "DynamoStreamProcessorDLQ",
+                retention_period=cdk.Duration.days(14),  # Keep failed messages for 14 days
+                visibility_timeout=cdk.Duration.seconds(300),  # 5 minutes visibility timeout
+            )
+            
             # Create Lambda function to process DynamoDB stream and write to Firehose
             dynamo_to_firehose_lambda = lambda_.Function(
                 self,
@@ -241,10 +269,42 @@ class FirehoseStack(Stack):
                 code=lambda_.Code.from_asset("lambda/firehose"),
                 environment={
                     "FIREHOSE_DELIVERY_STREAM": delivery_stream.ref,
+                    "DLQ_URL": dlq.queue_url,  # Pass DLQ URL to Lambda
                 },
                 role=lambda_role,
                 timeout=cdk.Duration.seconds(180),
+                retry_attempts=2,  # Retry failed executions twice before sending to DLQ
             )
+            
+            # Create DLQ processor Lambda to handle retries
+            dlq_processor_lambda = lambda_.Function(
+                self,
+                "DLQProcessorLambda",
+                runtime=lambda_.Runtime.PYTHON_3_13,
+                handler="index.handler",
+                code=lambda_.Code.from_asset("lambda/dlq"),
+                environment={
+                    "FIREHOSE_DELIVERY_STREAM": delivery_stream.ref,
+                    "DLQ_URL": dlq.queue_url,
+                    "MAX_RETRIES": "3"
+                },
+                role=lambda_role,  # Reuse the same role as it has all needed permissions
+                timeout=cdk.Duration.seconds(180),
+            )
+            
+            # Set up SQS event source for the DLQ processor Lambda
+            dlq_event_source = lambda_events.SqsEventSource(
+                dlq,
+                batch_size=10,
+                max_batching_window=cdk.Duration.seconds(30),
+                report_batch_item_failures=True,  # Enable partial batch failures
+            )
+            dlq_processor_lambda.add_event_source(dlq_event_source)
+            
+            # Grant Lambda permissions to send messages to DLQ
+            dlq.grant_send_messages(dynamo_to_firehose_lambda)
+            dlq.grant_send_messages(dlq_processor_lambda)
+            dlq.grant_consume_messages(dlq_processor_lambda)
 
             event_source = lambda_.EventSourceMapping(
                 self,
@@ -253,6 +313,10 @@ class FirehoseStack(Stack):
                 target=dynamo_to_firehose_lambda,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
                 batch_size=100,
+                bisect_batch_on_error=True,  # Split batch on error for better error handling
+                max_batching_window=cdk.Duration.seconds(30),  # Wait up to 30 seconds to gather records
+                retry_attempts=10,  # Retry failed batches up to 10 times
+                on_failure=lambda_destinations.SqsDestination(dlq),  # Send failed events to DLQ
                 enabled=True,
             )
 
@@ -273,3 +337,19 @@ class FirehoseStack(Stack):
             ),
             export_name="FirehoseDeliveryStreamARN",
         )
+        
+        # Export DLQ URL and ARN if using DynamoDB streams
+        if stream_type == "dynamodb":
+            CfnOutput(
+                self,
+                "DynamoStreamProcessorDLQUrl",
+                value=dlq.queue_url,
+                export_name="DynamoStreamProcessorDLQUrl",
+            )
+            
+            CfnOutput(
+                self,
+                "DynamoStreamProcessorDLQArn",
+                value=dlq.queue_arn,
+                export_name="DynamoStreamProcessorDLQArn",
+            )
